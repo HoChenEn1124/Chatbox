@@ -1,0 +1,61 @@
+﻿name: Build & Release Windows EXE
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'chatbox.py'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install PyQt6 keyboard requests pyinstaller
+
+      - name: Inject Firebase URL
+        env:
+          FB_URL: ${{ secrets.FIREBASE_URL }}
+        run: |
+          if ($env:FB_URL) {
+            (Get-Content chatbox.py) -replace '__FIREBASE_URL_PLACEHOLDER__', $env:FB_URL | Set-Content chatbox.py
+          }
+
+      - name: Build lightweight EXE
+        run: |
+          pyinstaller --noconsole --onefile --clean `
+            --exclude-module PyQt6.QtWebEngineCore `
+            --exclude-module PyQt6.QtWebEngineWidgets `
+            --exclude-module PyQt6.QtMultimedia `
+            --exclude-module PyQt6.QtQuick `
+            --exclude-module PyQt6.QtQml `
+            --exclude-module PyQt6.Qt3DCore `
+            --exclude-module PyQt6.QtPdf `
+            --exclude-module PyQt6.QtSql `
+            --exclude-module PyQt6.QtSvg `
+            --exclude-module PyQt6.QtNetwork `
+            chatbox.py
+
+      - name: Upload EXE to Latest Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Latest In-Game Chat Overlay"
+          body: "Automated build from latest commit. Download `chatbox.exe` below."
+          prerelease: false
+          files: dist/chatbox.exe

@@ -1,0 +1,6 @@
+﻿clean_env/
+build/
+dist/
+*.spec
+*.zip
+__pycache__/
