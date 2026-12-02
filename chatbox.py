@@ -11,11 +11,11 @@ import keyboard
 from datetime import datetime
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QTextBrowser, QLineEdit, QLabel, QInputDialog,
-    QPushButton, QSystemTrayIcon, QMenu, QStyle, QMessageBox,
-    QListWidget, QListWidgetItem
+    QTextBrowser, QLineEdit, QLabel, QDialog,
+    QPushButton, QSystemTrayIcon, QMenu, QStyle,
+    QListWidget, QListWidgetItem, QFrame
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QEvent
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QEvent, QSize
 from PyQt6.QtGui import QAction
 
 # ==========================================
@@ -39,6 +39,249 @@ SLASH_COMMANDS = [
     ("/help", "/help", "Show detailed explanations for all commands"),
     ("/quit", "/quit", "Leave the room and close chat"),
 ]
+
+
+class ModernDarkSetupDialog(QDialog):
+    """Frameless Modern Dark Glass login card with minimize, close, Room ID, and Display Name"""
+    def __init__(self, session_id: str):
+        super().__init__()
+        self.session_id = session_id
+        self.room_id = ""
+        self.nickname = ""
+        self.drag_pos = None
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint |
+            Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedWidth(360)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+
+        self.card = QFrame()
+        self.card.setObjectName("glassCard")
+        self.card.setStyleSheet("""
+            QFrame#glassCard {
+                background-color: rgba(20, 22, 26, 245);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 14px;
+            }
+            QLabel {
+                color: #F4F4F5;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                background: transparent;
+                border: none;
+            }
+            QLineEdit {
+                background-color: rgba(30, 33, 39, 235);
+                color: #FFFFFF;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 13px;
+                padding: 9px 12px;
+                border: 1px solid rgba(255, 255, 255, 0.10);
+                border-radius: 8px;
+            }
+            QLineEdit:focus {
+                border: 1px solid rgba(255, 255, 255, 0.45);
+                background-color: rgba(36, 40, 47, 250);
+            }
+        """)
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(20, 14, 20, 20)
+        card_layout.setSpacing(10)
+
+        # Top bar with title + Minimize & Close buttons
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 2)
+        top_row.setSpacing(6)
+
+        title_lbl = QLabel("In-Game Chat")
+        title_lbl.setStyleSheet("font-size: 14px; font-weight: bold; color: #FFFFFF;")
+
+        self.min_btn = QPushButton("—")
+        self.min_btn.setFixedSize(24, 24)
+        self.min_btn.setToolTip("Minimize")
+        self.min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.min_btn.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(255, 255, 255, 0.06);
+                color: #A1A1AA;
+                border: none;
+                border-radius: 6px;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: rgba(255, 255, 255, 0.14);
+                color: #FFFFFF;
+            }
+        """)
+        self.min_btn.clicked.connect(self.showMinimized)
+
+        self.close_btn = QPushButton("✕")
+        self.close_btn.setFixedSize(24, 24)
+        self.close_btn.setToolTip("Close")
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(255, 255, 255, 0.06);
+                color: #A1A1AA;
+                border: none;
+                border-radius: 6px;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: rgba(239, 68, 68, 0.85);
+                color: #FFFFFF;
+            }
+        """)
+        self.close_btn.clicked.connect(self.reject)
+
+        top_row.addWidget(title_lbl)
+        top_row.addStretch()
+        top_row.addWidget(self.min_btn)
+        top_row.addWidget(self.close_btn)
+        card_layout.addLayout(top_row)
+
+        # Room ID field
+        lbl_room = QLabel("Room ID")
+        lbl_room.setStyleSheet("font-size: 12px; color: #A1A1AA; font-weight: 500;")
+        self.room_input = QLineEdit()
+        self.room_input.setPlaceholderText("e.g. 123456")
+        self.room_input.returnPressed.connect(self.on_room_enter)
+
+        card_layout.addWidget(lbl_room)
+        card_layout.addWidget(self.room_input)
+
+        # Display Name field
+        lbl_name = QLabel("Display Name")
+        lbl_name.setStyleSheet("font-size: 12px; color: #A1A1AA; font-weight: 500;")
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("Your nickname")
+        self.name_input.returnPressed.connect(self.on_submit)
+
+        card_layout.addWidget(lbl_name)
+        card_layout.addWidget(self.name_input)
+
+        # Inline status / error message label
+        self.status_lbl = QLabel("")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet("font-size: 11px; color: #F87171;")
+        self.status_lbl.hide()
+        card_layout.addWidget(self.status_lbl)
+
+        # Action buttons row (Modern Dark Glass: crisp white Join + subtle Cancel)
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 6, 0, 0)
+        btn_row.setSpacing(10)
+
+        self.join_btn = QPushButton("Join")
+        self.join_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.join_btn.setFixedHeight(36)
+        self.join_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #FFFFFF;
+                color: #09090B;
+                border: none;
+                border-radius: 8px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 13px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #E4E4E7;
+            }
+            QPushButton:pressed {
+                background-color: #D4D4D8;
+            }
+            QPushButton:disabled {
+                background-color: rgba(255, 255, 255, 0.35);
+                color: #18181B;
+            }
+        """)
+        self.join_btn.clicked.connect(self.on_submit)
+
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_btn.setFixedHeight(36)
+        self.cancel_btn.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(255, 255, 255, 0.06);
+                color: #D4D4D8;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 8px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 13px;
+            }
+            QPushButton:hover {
+                background-color: rgba(255, 255, 255, 0.12);
+                color: #FFFFFF;
+            }
+        """)
+        self.cancel_btn.clicked.connect(self.reject)
+
+        btn_row.addWidget(self.join_btn, 3)
+        btn_row.addWidget(self.cancel_btn, 2)
+        card_layout.addLayout(btn_row)
+
+        outer.addWidget(self.card)
+        self.room_input.setFocus()
+
+    def on_room_enter(self):
+        if self.room_input.text().strip():
+            self.name_input.setFocus()
+
+    def set_error(self, text: str):
+        if text:
+            self.status_lbl.setStyleSheet("font-size: 11px; color: #F87171;")
+            self.status_lbl.setText(text)
+            self.status_lbl.show()
+        else:
+            self.status_lbl.hide()
+
+    def on_submit(self):
+        rid = self.room_input.text().strip()
+        nick = self.name_input.text().strip()
+
+        if not rid:
+            self.set_error("Please enter a Room ID.")
+            self.room_input.setFocus()
+            return
+        if not nick:
+            self.set_error("Please enter a Display Name.")
+            self.name_input.setFocus()
+            return
+
+        self.join_btn.setEnabled(False)
+        self.join_btn.setText("Joining...")
+        self.status_lbl.setStyleSheet("font-size: 11px; color: #A1A1AA;")
+        self.status_lbl.setText("Connecting to room...")
+        self.status_lbl.show()
+        QApplication.processEvents()
+
+        ok, err_msg = check_and_claim_nickname(rid, nick, self.session_id)
+        if ok:
+            self.room_id = rid
+            self.nickname = nick
+            self.accept()
+        else:
+            self.join_btn.setEnabled(True)
+            self.join_btn.setText("Join")
+            self.set_error(err_msg.replace("\n", " "))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if self.drag_pos is not None:
+            self.move(event.globalPosition().toPoint() - self.drag_pos)
+
+    def mouseReleaseEvent(self, event):
+        self.drag_pos = None
 
 
 class ChatLineEdit(QLineEdit):
@@ -128,32 +371,52 @@ class LoLOverlayChat(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         screen = QApplication.primaryScreen().geometry()
-        self.setGeometry(25, screen.height() - 360, 460, 300)
+        self.setGeometry(25, screen.height() - 375, 460, 315)
 
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(8, 8, 8, 8)
-        self.layout.setSpacing(4)
+        self.layout.setSpacing(5)
 
+        # Modern Dark Glass Header with Minimize & Close buttons
         self.header_widget = QWidget()
         self.header_widget.setStyleSheet("""
-            background-color: rgba(15, 23, 30, 225);
-            border-top: 1px solid #785A28;
-            border-left: 1px solid #785A28;
-            border-right: 1px solid #785A28;
+            background-color: rgba(20, 22, 26, 235);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 8px;
         """)
         header_layout = QHBoxLayout(self.header_widget)
-        header_layout.setContentsMargins(6, 2, 4, 2)
-        header_layout.setSpacing(4)
+        header_layout.setContentsMargins(10, 4, 6, 4)
+        header_layout.setSpacing(6)
 
-        self.header_bar = QLabel(f"#{self.room_id} | {self.nickname}")
+        self.header_bar = QLabel(f"#{self.room_id}  ·  {self.nickname}")
         self.header_bar.setStyleSheet("""
             border: none;
             background: transparent;
-            color: #C8AA6E;
+            color: #E4E4E7;
             font-family: 'Segoe UI', Arial, sans-serif;
             font-size: 11px;
-            font-weight: bold;
+            font-weight: 600;
         """)
+
+        self.min_btn = QPushButton("—")
+        self.min_btn.setFixedSize(20, 20)
+        self.min_btn.setToolTip("Collapse input bar")
+        self.min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.min_btn.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(255, 255, 255, 0.07);
+                color: #A1A1AA;
+                border: none;
+                font-size: 10px;
+                font-weight: bold;
+                border-radius: 5px;
+            }
+            QPushButton:hover {
+                background-color: rgba(255, 255, 255, 0.16);
+                color: #FFFFFF;
+            }
+        """)
+        self.min_btn.clicked.connect(self.exit_typing_mode)
 
         self.close_btn = QPushButton("✕")
         self.close_btn.setFixedSize(20, 20)
@@ -161,21 +424,23 @@ class LoLOverlayChat(QWidget):
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setStyleSheet("""
             QPushButton {
-                background-color: rgba(160, 40, 40, 200);
-                color: #FFFFFF;
-                border: 1px solid #785A28;
-                font-size: 11px;
+                background-color: rgba(255, 255, 255, 0.07);
+                color: #A1A1AA;
+                border: none;
+                font-size: 10px;
                 font-weight: bold;
-                border-radius: 2px;
+                border-radius: 5px;
             }
             QPushButton:hover {
-                background-color: rgba(220, 50, 50, 255);
+                background-color: rgba(239, 68, 68, 0.85);
+                color: #FFFFFF;
             }
         """)
         self.close_btn.clicked.connect(self.quit_app)
 
         header_layout.addWidget(self.header_bar)
         header_layout.addStretch()
+        header_layout.addWidget(self.min_btn)
         header_layout.addWidget(self.close_btn)
         self.header_widget.hide()
         self.layout.addWidget(self.header_widget)
@@ -184,13 +449,14 @@ class LoLOverlayChat(QWidget):
         self.pin_banner = QLabel("")
         self.pin_banner.setWordWrap(True)
         self.pin_banner.setStyleSheet("""
-            background-color: rgba(35, 28, 12, 220);
-            color: #F0C850;
+            background-color: rgba(30, 33, 40, 230);
+            color: #F4F4F5;
             font-family: 'Segoe UI', Arial, sans-serif;
             font-size: 12px;
-            font-weight: bold;
-            padding: 4px 8px;
-            border: 1px solid #C8AA6E;
+            font-weight: 600;
+            padding: 5px 10px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 8px;
         """)
         self.pin_banner.hide()
         self.layout.addWidget(self.pin_banner)
@@ -211,28 +477,30 @@ class LoLOverlayChat(QWidget):
         self.cmd_popup.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.cmd_popup.setStyleSheet("""
             QListWidget {
-                background-color: rgba(12, 18, 28, 240);
-                color: #F0E6D2;
+                background-color: rgba(20, 22, 26, 245);
+                color: #E4E4E7;
                 font-family: 'Consolas', 'Segoe UI', monospace;
                 font-size: 11px;
-                border: 1px solid #C8AA6E;
-                padding: 1px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 8px;
+                padding: 3px;
             }
             QListWidget::item {
-                padding: 1px 6px;
+                padding: 1px 8px;
                 margin: 0px;
+                border-radius: 4px;
             }
             QListWidget::item:selected {
-                background-color: rgba(200, 170, 110, 90);
+                background-color: rgba(255, 255, 255, 0.14);
                 color: #FFFFFF;
                 font-weight: bold;
             }
             QScrollBar:vertical {
-                background: rgba(0, 0, 0, 80);
-                width: 5px;
+                background: transparent;
+                width: 4px;
             }
             QScrollBar::handle:vertical {
-                background: #785A28;
+                background: rgba(255, 255, 255, 0.25);
                 border-radius: 2px;
             }
         """)
@@ -250,12 +518,13 @@ class LoLOverlayChat(QWidget):
         self.input_box = ChatLineEdit()
         self.input_box.setPlaceholderText("Type message or / for commands (/help to view commands)...")
         self.input_box.setStyleSheet("""
-            background-color: rgba(10, 15, 22, 225);
-            color: #F0E6D2;
+            background-color: rgba(20, 22, 26, 235);
+            color: #FFFFFF;
             font-family: 'Segoe UI', Arial, sans-serif;
             font-size: 13px;
-            padding: 6px 8px;
-            border: 1px solid #785A28;
+            padding: 7px 10px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 8px;
         """)
         self.input_box.returnPressed.connect(self.on_input_return_pressed)
         self.input_box.textChanged.connect(self.on_input_text_changed)
@@ -293,20 +562,21 @@ class LoLOverlayChat(QWidget):
             self.chat_display.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             self.chat_display.setStyleSheet(f"""
                 QTextBrowser {{
-                    background-color: rgba(10, 16, 24, {alpha});
-                    color: #F0E6D2;
+                    background-color: rgba(18, 20, 24, {alpha});
+                    color: #F4F4F5;
                     font-family: 'Segoe UI', Arial, sans-serif;
                     font-size: 13px;
-                    border: 1px solid #785A28;
+                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    border-radius: 10px;
                     padding: 6px;
                 }}
                 QScrollBar:vertical {{
-                    background: rgba(0, 0, 0, 80);
-                    width: 6px;
+                    background: transparent;
+                    width: 5px;
                 }}
                 QScrollBar::handle:vertical {{
-                    background: #785A28;
-                    border-radius: 3px;
+                    background: rgba(255, 255, 255, 0.25);
+                    border-radius: 2px;
                 }}
             """)
         else:
@@ -314,7 +584,7 @@ class LoLOverlayChat(QWidget):
             self.chat_display.setStyleSheet("""
                 QTextBrowser {
                     background-color: rgba(0, 0, 0, 0);
-                    color: #F0E6D2;
+                    color: #F4F4F5;
                     font-family: 'Segoe UI', Arial, sans-serif;
                     font-size: 13px;
                     border: none;
@@ -326,57 +596,62 @@ class LoLOverlayChat(QWidget):
         """Show contextual badge only when typing special commands like /dm, /ping, /me"""
         lower = text.lower()
         badge_text = ""
-        badge_color = "#4DA6FF"
+        badge_color = "#60A5FA"
 
         if lower.startswith(("/dm ", "/w ", "/whisper ")):
             parts = text.split(" ")
             target = parts[1].strip() if len(parts) > 1 and parts[1].strip() else "..."
             badge_text = f"[To {target}] "
-            badge_color = "#D2A8FF"
+            badge_color = "#C084FC"
         elif lower.startswith("/r "):
             target = self.last_whisper_from or "..."
             badge_text = f"[Reply {target}] "
-            badge_color = "#D2A8FF"
+            badge_color = "#C084FC"
         elif lower.startswith(("/ping ", "/alert ")):
             badge_text = "[ALERT] "
-            badge_color = "#FF7B72"
+            badge_color = "#F87171"
         elif lower.startswith("/me "):
             badge_text = "[Emote] "
-            badge_color = "#79C0FF"
+            badge_color = "#38BDF8"
 
         if badge_text and self.is_typing_mode:
             self.mode_badge.setText(badge_text)
             self.mode_badge.setStyleSheet(f"""
-                background-color: rgba(10, 15, 22, 225);
+                background-color: rgba(20, 22, 26, 235);
                 color: {badge_color};
                 font-family: 'Segoe UI', Arial, sans-serif;
                 font-size: 13px;
                 font-weight: bold;
-                padding: 6px 2px 6px 8px;
-                border-top: 1px solid #785A28;
-                border-bottom: 1px solid #785A28;
-                border-left: 1px solid #785A28;
+                padding: 7px 2px 7px 10px;
+                border-top: 1px solid rgba(255, 255, 255, 0.14);
+                border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+                border-left: 1px solid rgba(255, 255, 255, 0.14);
+                border-top-left-radius: 8px;
+                border-bottom-left-radius: 8px;
             """)
             self.input_box.setStyleSheet("""
-                background-color: rgba(10, 15, 22, 225);
-                color: #F0E6D2;
+                background-color: rgba(20, 22, 26, 235);
+                color: #FFFFFF;
                 font-family: 'Segoe UI', Arial, sans-serif;
                 font-size: 13px;
-                padding: 6px 8px 6px 2px;
-                border-top: 1px solid #785A28;
-                border-bottom: 1px solid #785A28;
-                border-right: 1px solid #785A28;
+                padding: 7px 10px 7px 2px;
+                border-top: 1px solid rgba(255, 255, 255, 0.14);
+                border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+                border-right: 1px solid rgba(255, 255, 255, 0.14);
+                border-top-right-radius: 8px;
+                border-bottom-right-radius: 8px;
             """)
             self.mode_badge.show()
         else:
             self.mode_badge.hide()
             self.input_box.setStyleSheet("""
-                background-color: rgba(10, 15, 22, 225);
-                color: #F0E6D2;
+                background-color: rgba(20, 22, 26, 235);
+                color: #FFFFFF;
                 font-family: 'Segoe UI', Arial, sans-serif;
                 font-size: 13px;
-                padding: 6px 8px;
-                border: 1px solid #785A28;
+                padding: 7px 10px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 8px;
             """)
 
     def on_chat_double_click(self, event):
@@ -389,7 +664,7 @@ class LoLOverlayChat(QWidget):
             if line_text.startswith("[") and "] " in line_text:
                 line_text = line_text.split("] ", 1)[1]
             QApplication.clipboard().setText(line_text)
-            self.show_local_notice(f"Copied: {line_text}", color="#7CE38B")
+            self.show_local_notice(f"Copied: {line_text}", color="#4ADE80")
 
     def set_click_through(self, enable: bool):
         hwnd = int(self.winId())
@@ -464,7 +739,7 @@ class LoLOverlayChat(QWidget):
             if self.cmd_popup.count() > 0:
                 self.cmd_popup.setCurrentRow(0)
                 row_h = self.cmd_popup.sizeHintForRow(0)
-                total_h = min(175, max(24, row_h * self.cmd_popup.count() + 4))
+                total_h = min(175, max(26, row_h * self.cmd_popup.count() + 8))
                 self.cmd_popup.setFixedHeight(total_h)
                 self.cmd_popup.show()
             else:
@@ -562,7 +837,7 @@ class LoLOverlayChat(QWidget):
             self.send_chat_payload("chat", text)
         self.input_box.setFocus()
 
-    def show_local_notice(self, text: str, color: str = "#A0D8EF"):
+    def show_local_notice(self, text: str, color: str = "#93C5FD"):
         self.append_single_message({
             "id": str(uuid.uuid4()),
             "type": "local",
@@ -604,16 +879,16 @@ class LoLOverlayChat(QWidget):
             lines = ["Available Commands (Tab to autocomplete, Up/Down for history, double-click line to copy):"]
             for _, syntax, desc in SLASH_COMMANDS:
                 lines.append(f"  • <b>{syntax}</b> — {desc}")
-            self.show_local_notice("<br>".join(lines), color="#C8AA6E")
+            self.show_local_notice("<br>".join(lines), color="#E4E4E7")
 
         elif cmd == "/clear":
             self.chat_display.clear()
-            self.show_local_notice("Chat history cleared.", color="#9E9E9E")
+            self.show_local_notice("Chat history cleared.", color="#A1A1AA")
 
         elif cmd == "/pin":
             pin_parts = raw_text.split(" ", 1)
             if len(pin_parts) < 2 or not pin_parts[1].strip():
-                self.show_local_notice("Usage: /pin <text> (or /pin clear)", color="#FF7B72")
+                self.show_local_notice("Usage: /pin <text> (or /pin clear)", color="#F87171")
                 return
             content = pin_parts[1].strip()
             if content.lower() in ("clear", "off", "none"):
@@ -625,12 +900,12 @@ class LoLOverlayChat(QWidget):
             users_sorted = sorted(self.known_online_users, key=lambda s: s.lower())
             self.show_local_notice(
                 f"Online in #{self.room_id} ({len(users_sorted)}): {', '.join(users_sorted)}",
-                color="#7CE38B"
+                color="#4ADE80"
             )
 
         elif cmd in ("/dm", "/w", "/whisper"):
             if len(parts) < 3 or not parts[2].strip():
-                self.show_local_notice("Usage: /dm <who> <msg>", color="#FF7B72")
+                self.show_local_notice("Usage: /dm <who> <msg>", color="#F87171")
                 return
             target_input = parts[1].strip()
             dm_text = parts[2].strip()
@@ -640,28 +915,28 @@ class LoLOverlayChat(QWidget):
                 target_input
             )
             if matched_target.lower() == self.nickname.lower():
-                self.show_local_notice("You cannot whisper yourself.", color="#FF7B72")
+                self.show_local_notice("You cannot whisper yourself.", color="#F87171")
                 return
             if matched_target not in self.known_online_users:
-                self.show_local_notice(f"Player '{target_input}' is not online in this room.", color="#FF7B72")
+                self.show_local_notice(f"Player '{target_input}' is not online in this room.", color="#F87171")
                 return
 
             self.send_chat_payload("dm", dm_text, target=matched_target)
 
         elif cmd == "/r":
             if not self.last_whisper_from:
-                self.show_local_notice("No recent whisper to reply to.", color="#FF7B72")
+                self.show_local_notice("No recent whisper to reply to.", color="#F87171")
                 return
             reply_parts = raw_text.split(" ", 1)
             if len(reply_parts) < 2 or not reply_parts[1].strip():
-                self.show_local_notice("Usage: /r <msg>", color="#FF7B72")
+                self.show_local_notice("Usage: /r <msg>", color="#F87171")
                 return
             self.send_chat_payload("dm", reply_parts[1].strip(), target=self.last_whisper_from)
 
         elif cmd == "/me":
             action_parts = raw_text.split(" ", 1)
             if len(action_parts) < 2 or not action_parts[1].strip():
-                self.show_local_notice("Usage: /me <action>", color="#FF7B72")
+                self.show_local_notice("Usage: /me <action>", color="#F87171")
                 return
             self.send_chat_payload("emote", action_parts[1].strip())
 
@@ -673,7 +948,7 @@ class LoLOverlayChat(QWidget):
                     if max_val < 2 or max_val > 1000000:
                         raise ValueError
                 except ValueError:
-                    self.show_local_notice("Usage: /roll [2 - 1000000]", color="#FF7B72")
+                    self.show_local_notice("Usage: /roll [2 - 1000000]", color="#F87171")
                     return
             result = random.randint(1, max_val)
             self.send_chat_payload("system", f"🎲 {self.nickname} rolled {result} (1-{max_val}).")
@@ -690,23 +965,23 @@ class LoLOverlayChat(QWidget):
         elif cmd == "/mute":
             if len(parts) < 2 or not parts[1].strip():
                 muted_str = ", ".join(sorted(self.muted_users)) if self.muted_users else "None"
-                self.show_local_notice(f"Usage: /mute <who> | Currently muted: {muted_str}", color="#C8AA6E")
+                self.show_local_notice(f"Usage: /mute <who> | Currently muted: {muted_str}", color="#E4E4E7")
                 return
             target = parts[1].strip()
             if target.lower() == self.nickname.lower():
-                self.show_local_notice("You cannot mute yourself.", color="#FF7B72")
+                self.show_local_notice("You cannot mute yourself.", color="#F87171")
                 return
             existing = next((m for m in self.muted_users if m.lower() == target.lower()), None)
             if existing:
                 self.muted_users.remove(existing)
-                self.show_local_notice(f"Unmuted '{existing}'.", color="#7CE38B")
+                self.show_local_notice(f"Unmuted '{existing}'.", color="#4ADE80")
             else:
                 self.muted_users.add(target)
-                self.show_local_notice(f"Muted '{target}' locally.", color="#FFA657")
+                self.show_local_notice(f"Muted '{target}' locally.", color="#FBBF24")
 
         elif cmd == "/opacity":
             if len(parts) < 2 or not parts[1].strip():
-                self.show_local_notice(f"Usage: /opacity <10-100> (Current: {self.opacity_pct}%)", color="#C8AA6E")
+                self.show_local_notice(f"Usage: /opacity <10-100> (Current: {self.opacity_pct}%)", color="#E4E4E7")
                 return
             try:
                 val = int(parts[1].strip().replace("%", ""))
@@ -714,19 +989,19 @@ class LoLOverlayChat(QWidget):
                     raise ValueError
                 self.opacity_pct = val
                 self.set_display_style(active=self.is_typing_mode)
-                self.show_local_notice(f"Background opacity set to {val}%.", color="#7CE38B")
+                self.show_local_notice(f"Background opacity set to {val}%.", color="#4ADE80")
             except ValueError:
-                self.show_local_notice("Opacity must be a number between 10 and 100.", color="#FF7B72")
+                self.show_local_notice("Opacity must be a number between 10 and 100.", color="#F87171")
 
         elif cmd == "/nick":
             if len(parts) < 2 or not parts[1].strip():
-                self.show_local_notice("Usage: /nick <name>", color="#FF7B72")
+                self.show_local_notice("Usage: /nick <name>", color="#F87171")
                 return
             new_nick = parts[1].strip()
             threading.Thread(target=self.change_nickname_async, args=(new_nick,), daemon=True).start()
 
         else:
-            self.show_local_notice(f"Unknown command '{cmd}'. Type /help to see all commands.", color="#FF7B72")
+            self.show_local_notice(f"Unknown command '{cmd}'. Type /help to see all commands.", color="#F87171")
 
     def change_nickname_async(self, new_nick: str):
         if new_nick.lower() == self.nickname.lower():
@@ -738,7 +1013,7 @@ class LoLOverlayChat(QWidget):
                 "type": "local",
                 "sender": "System",
                 "text": err.replace("\n", " "),
-                "color": "#FF7B72",
+                "color": "#F87171",
                 "timestamp": datetime.now().strftime("%H:%M")
             })
             return
@@ -753,7 +1028,7 @@ class LoLOverlayChat(QWidget):
         self.nickname = new_nick
         self.known_online_users.discard(old_nick)
         self.known_online_users.add(new_nick)
-        self.header_bar.setText(f"#{self.room_id} | {self.nickname}")
+        self.header_bar.setText(f"#{self.room_id}  ·  {self.nickname}")
 
         msg_id = str(uuid.uuid4())
         payload = {
@@ -994,37 +1269,37 @@ class LoLOverlayChat(QWidget):
         self.chat_display.show()
 
         if msg_type == "local":
-            color = msg.get("color", "#A0D8EF")
+            color = msg.get("color", "#93C5FD")
             html_line = (
-                f"<div style='margin-bottom: 3px; background-color: rgba(15, 25, 38, 150); "
-                f"padding: 3px 6px; border-left: 2px solid {color}; border-radius: 2px;'>"
+                f"<div style='margin-bottom: 3px; background-color: rgba(24, 27, 32, 175); "
+                f"padding: 3px 7px; border-left: 2px solid {color}; border-radius: 4px;'>"
                 f"<span style='color: {color}; font-size: 12px;'>{text}</span>"
                 f"</div>"
             )
         elif msg_type == "system":
             html_line = (
-                f"<div style='margin-bottom: 3px; background-color: rgba(0, 0, 0, 95); "
-                f"padding: 2px 5px; border-radius: 3px;'>"
-                f"<span style='color: #777777; font-size: 11px;'>[{ts}] </span>"
-                f"<span style='color: #9E9E9E; font-style: italic;'>{text}</span>"
+                f"<div style='margin-bottom: 3px; background-color: rgba(15, 17, 21, 115); "
+                f"padding: 2px 6px; border-radius: 4px;'>"
+                f"<span style='color: #71717A; font-size: 11px;'>[{ts}] </span>"
+                f"<span style='color: #A1A1AA; font-style: italic;'>{text}</span>"
                 f"</div>"
             )
         elif msg_type == "dm":
             label = f"[To {target}]" if sender.lower() == self.nickname.lower() else f"[Whisper from {sender}]"
             html_line = (
-                f"<div style='margin-bottom: 3px; background-color: rgba(45, 15, 55, 145); "
-                f"padding: 2px 5px; border-left: 2px solid #D2A8FF; border-radius: 3px;'>"
-                f"<span style='color: #999999; font-size: 11px;'>[{ts}] </span>"
-                f"<span style='color: #D2A8FF; font-weight: bold;'>{label}: </span>"
-                f"<span style='color: #F5E6FF;'>{text}</span>"
+                f"<div style='margin-bottom: 3px; background-color: rgba(38, 22, 48, 165); "
+                f"padding: 2px 6px; border-left: 2px solid #C084FC; border-radius: 4px;'>"
+                f"<span style='color: #A1A1AA; font-size: 11px;'>[{ts}] </span>"
+                f"<span style='color: #C084FC; font-weight: bold;'>{label}: </span>"
+                f"<span style='color: #F3E8FF;'>{text}</span>"
                 f"</div>"
             )
         elif msg_type == "emote":
             html_line = (
-                f"<div style='margin-bottom: 3px; background-color: rgba(0, 0, 0, 100); "
-                f"padding: 2px 5px; border-radius: 3px;'>"
-                f"<span style='color: #888888; font-size: 11px;'>[{ts}] </span>"
-                f"<span style='color: #79C0FF; font-style: italic;'>* {sender} {text} *</span>"
+                f"<div style='margin-bottom: 3px; background-color: rgba(15, 17, 21, 120); "
+                f"padding: 2px 6px; border-radius: 4px;'>"
+                f"<span style='color: #71717A; font-size: 11px;'>[{ts}] </span>"
+                f"<span style='color: #38BDF8; font-style: italic;'>* {sender} {text} *</span>"
                 f"</div>"
             )
         elif msg_type == "alert":
@@ -1033,21 +1308,21 @@ class LoLOverlayChat(QWidget):
             except Exception:
                 pass
             html_line = (
-                f"<div style='margin-bottom: 3px; background-color: rgba(120, 25, 25, 185); "
-                f"padding: 3px 6px; border: 1px solid #FF7B72; border-radius: 3px;'>"
-                f"<span style='color: #FFDCD7; font-size: 11px;'>[{ts}] </span>"
-                f"<span style='color: #FF7B72; font-weight: bold;'>[ALERT - {sender}]: </span>"
+                f"<div style='margin-bottom: 3px; background-color: rgba(110, 25, 25, 195); "
+                f"padding: 3px 7px; border: 1px solid #F87171; border-radius: 5px;'>"
+                f"<span style='color: #FECACA; font-size: 11px;'>[{ts}] </span>"
+                f"<span style='color: #F87171; font-weight: bold;'>[ALERT - {sender}]: </span>"
                 f"<span style='color: #FFFFFF; font-weight: bold;'>{text}</span>"
                 f"</div>"
             )
         else:
-            name_color = "#F0C850" if sender == self.nickname else "#4DA6FF"
+            name_color = "#FFFFFF" if sender == self.nickname else "#60A5FA"
             html_line = (
-                f"<div style='margin-bottom: 3px; background-color: rgba(0, 0, 0, 110); "
-                f"padding: 2px 5px; border-radius: 3px;'>"
-                f"<span style='color: #888888; font-size: 11px;'>[{ts}] </span>"
+                f"<div style='margin-bottom: 3px; background-color: rgba(15, 17, 21, 130); "
+                f"padding: 2px 6px; border-radius: 4px;'>"
+                f"<span style='color: #71717A; font-size: 11px;'>[{ts}] </span>"
                 f"<span style='color: {name_color}; font-weight: bold;'>{sender}: </span>"
-                f"<span style='color: #FFFFFF;'>{text}</span>"
+                f"<span style='color: #F4F4F5;'>{text}</span>"
                 f"</div>"
             )
         self.chat_display.append(html_line)
@@ -1133,37 +1408,11 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
-    while True:
-        room_id, ok_room = QInputDialog.getText(
-            None, "In-Game Chat Setup (1/2)", "Enter Room ID (share the same ID with friends):", text=""
-        )
-        if not ok_room:
-            sys.exit(0)
-        room_id = room_id.strip()
-        if room_id:
-            break
-        QMessageBox.warning(None, "Invalid Room ID", "Room ID cannot be empty.")
-
     session_id = str(uuid.uuid4())
+    setup_dialog = ModernDarkSetupDialog(session_id)
+    if setup_dialog.exec() != QDialog.DialogCode.Accepted:
+        sys.exit(0)
 
-    while True:
-        nickname, ok_name = QInputDialog.getText(
-            None, "In-Game Chat Setup (2/2)", f"Room '{room_id}' — Enter your display name:", text=""
-        )
-        if not ok_name:
-            sys.exit(0)
-
-        nickname = nickname.strip()
-        if not nickname:
-            QMessageBox.warning(None, "Invalid Name", "Display name cannot be empty.")
-            continue
-
-        is_available, err_msg = check_and_claim_nickname(room_id, nickname, session_id)
-        if is_available:
-            break
-        else:
-            QMessageBox.warning(None, "Name Unavailable", err_msg)
-
-    overlay = LoLOverlayChat(nickname, room_id, session_id)
+    overlay = LoLOverlayChat(setup_dialog.nickname, setup_dialog.room_id, session_id)
     overlay.show()
     sys.exit(app.exec())
