@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QSystemTrayIcon, QMenu, QStyle,
     QListWidget, QListWidgetItem, QFrame
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QEvent, QSize
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QEvent
 from PyQt6.QtGui import QAction
 
 # ==========================================
@@ -36,14 +36,15 @@ SLASH_COMMANDS = [
     ("/nick", "/nick <name>", "Change your display name"),
     ("/mute", "/mute <who>", "Mute or unmute a player locally"),
     ("/opacity", "/opacity <10-100>", "Set chat background opacity percentage"),
+    ("/leave", "/leave", "Leave current room and return to setup screen"),
     ("/help", "/help", "Show detailed explanations for all commands"),
-    ("/quit", "/quit", "Leave the room and close chat"),
+    ("/quit", "/quit", "Close and exit the application completely"),
 ]
 
 
 class ModernDarkSetupDialog(QDialog):
     """Frameless Modern Dark Glass login card with minimize, close, Room ID, and Display Name"""
-    def __init__(self, session_id: str):
+    def __init__(self, session_id: str, default_room: str = "", default_nick: str = ""):
         super().__init__()
         self.session_id = session_id
         self.room_id = ""
@@ -122,7 +123,7 @@ class ModernDarkSetupDialog(QDialog):
 
         self.close_btn = QPushButton("✕")
         self.close_btn.setFixedSize(24, 24)
-        self.close_btn.setToolTip("Close")
+        self.close_btn.setToolTip("Exit App")
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setStyleSheet("""
             QPushButton {
@@ -151,6 +152,8 @@ class ModernDarkSetupDialog(QDialog):
         lbl_room.setStyleSheet("font-size: 12px; color: #A1A1AA; font-weight: 500;")
         self.room_input = QLineEdit()
         self.room_input.setPlaceholderText("e.g. 123456")
+        if default_room:
+            self.room_input.setText(default_room)
         self.room_input.returnPressed.connect(self.on_room_enter)
 
         card_layout.addWidget(lbl_room)
@@ -161,6 +164,8 @@ class ModernDarkSetupDialog(QDialog):
         lbl_name.setStyleSheet("font-size: 12px; color: #A1A1AA; font-weight: 500;")
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Your nickname")
+        if default_nick:
+            self.name_input.setText(default_nick)
         self.name_input.returnPressed.connect(self.on_submit)
 
         card_layout.addWidget(lbl_name)
@@ -173,7 +178,7 @@ class ModernDarkSetupDialog(QDialog):
         self.status_lbl.hide()
         card_layout.addWidget(self.status_lbl)
 
-        # Action buttons row (Modern Dark Glass: crisp white Join + subtle Cancel)
+        # Action buttons row
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 6, 0, 0)
         btn_row.setSpacing(10)
@@ -310,6 +315,9 @@ class ChatSignals(QObject):
 
 
 class LoLOverlayChat(QWidget):
+    # Emits (last_room_id, last_nickname) when user returns to setup screen
+    returned_to_login = pyqtSignal(str, str)
+
     def __init__(self, nickname: str, room_id: str, session_id: str):
         super().__init__()
         self.nickname = nickname
@@ -377,7 +385,7 @@ class LoLOverlayChat(QWidget):
         self.layout.setContentsMargins(8, 8, 8, 8)
         self.layout.setSpacing(5)
 
-        # Modern Dark Glass Header with Minimize & Close buttons
+        # Modern Dark Glass Header with Minimize & Leave (✕) buttons
         self.header_widget = QWidget()
         self.header_widget.setStyleSheet("""
             background-color: rgba(20, 22, 26, 235);
@@ -420,7 +428,7 @@ class LoLOverlayChat(QWidget):
 
         self.close_btn = QPushButton("✕")
         self.close_btn.setFixedSize(20, 20)
-        self.close_btn.setToolTip("Close Overlay Chat")
+        self.close_btn.setToolTip("Leave room & return to setup")
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setStyleSheet("""
             QPushButton {
@@ -436,7 +444,7 @@ class LoLOverlayChat(QWidget):
                 color: #FFFFFF;
             }
         """)
-        self.close_btn.clicked.connect(self.quit_app)
+        self.close_btn.clicked.connect(self.leave_to_login)
 
         header_layout.addWidget(self.header_bar)
         header_layout.addStretch()
@@ -546,10 +554,14 @@ class LoLOverlayChat(QWidget):
         open_action = QAction("Open Chat (Enter)", self)
         open_action.triggered.connect(self.enter_typing_mode)
 
-        quit_action = QAction("Quit", self)
+        leave_action = QAction("Switch Room / Setup", self)
+        leave_action.triggered.connect(self.leave_to_login)
+
+        quit_action = QAction("Exit App", self)
         quit_action.triggered.connect(self.quit_app)
 
         tray_menu.addAction(open_action)
+        tray_menu.addAction(leave_action)
         tray_menu.addSeparator()
         tray_menu.addAction(quit_action)
 
@@ -714,7 +726,7 @@ class LoLOverlayChat(QWidget):
         self.input_box.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
 
     def on_global_enter(self, event):
-        if not self.is_typing_mode:
+        if self.running and not self.is_typing_mode:
             self.signals.wake_chat.emit()
 
     # ==========================================
@@ -874,6 +886,9 @@ class LoLOverlayChat(QWidget):
 
         if cmd in ("/quit", "/exit"):
             self.quit_app()
+
+        elif cmd == "/leave":
+            self.leave_to_login()
 
         elif cmd == "/help":
             lines = ["Available Commands (Tab to autocomplete, Up/Down for history, double-click line to copy):"]
@@ -1043,7 +1058,7 @@ class LoLOverlayChat(QWidget):
         self._post_to_firebase(payload)
 
     def enter_typing_mode(self):
-        if self.is_typing_mode:
+        if not self.running or self.is_typing_mode:
             return
         self.is_typing_mode = True
         self.history_index = len(self.sent_history)
@@ -1234,6 +1249,8 @@ class LoLOverlayChat(QWidget):
             self.known_online_users.add(sender)
 
     def append_single_message(self, msg: dict):
+        if not self.running:
+            return
         msg_type = msg.get("type", "chat")
         sender = msg.get("sender", "Unknown")
         text = msg.get("text", "")
@@ -1343,8 +1360,12 @@ class LoLOverlayChat(QWidget):
         if not self.is_typing_mode:
             self.chat_display.hide()
 
-    def quit_app(self):
+    def _cleanup_room_session(self):
+        """Broadcast leave message, delete presence, and unhook listeners"""
+        if not self.running:
+            return
         self.running = False
+        self.fade_timer.stop()
         leave_payload = {
             "id": str(uuid.uuid4()),
             "type": "system",
@@ -1366,6 +1387,19 @@ class LoLOverlayChat(QWidget):
             pass
         if hasattr(self, "tray_icon"):
             self.tray_icon.hide()
+
+    def leave_to_login(self):
+        """Leave current room and reopen the Room ID / Display Name setup card"""
+        last_room = self.room_id
+        last_nick = self.nickname
+        self._cleanup_room_session()
+        self.hide()
+        self.close()
+        self.returned_to_login.emit(last_room, last_nick)
+
+    def quit_app(self):
+        """Exit application completely"""
+        self._cleanup_room_session()
         QApplication.quit()
 
     def mousePressEvent(self, event):
@@ -1404,15 +1438,37 @@ def check_and_claim_nickname(room_id: str, nickname: str, session_id: str) -> tu
         return False, f"Failed to connect to server. Please check your internet connection.\n({e})"
 
 
+class AppController:
+    """Manages transitions between the ModernDarkSetupDialog and LoLOverlayChat"""
+    def __init__(self):
+        self.session_id = str(uuid.uuid4())
+        self.overlay = None
+        self.last_room = ""
+        self.last_nick = ""
+
+    def show_setup(self, default_room: str = "", default_nick: str = ""):
+        dialog = ModernDarkSetupDialog(self.session_id, default_room, default_nick)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            QApplication.quit()
+            return
+
+        self.last_room = dialog.room_id
+        self.last_nick = dialog.nickname
+        self.overlay = LoLOverlayChat(dialog.nickname, dialog.room_id, self.session_id)
+        self.overlay.returned_to_login.connect(self.on_returned_to_login)
+        self.overlay.show()
+
+    def on_returned_to_login(self, last_room: str, last_nick: str):
+        if self.overlay is not None:
+            self.overlay.deleteLater()
+            self.overlay = None
+        QTimer.singleShot(50, lambda: self.show_setup(last_room, last_nick))
+
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
-    session_id = str(uuid.uuid4())
-    setup_dialog = ModernDarkSetupDialog(session_id)
-    if setup_dialog.exec() != QDialog.DialogCode.Accepted:
-        sys.exit(0)
-
-    overlay = LoLOverlayChat(setup_dialog.nickname, setup_dialog.room_id, session_id)
-    overlay.show()
+    controller = AppController()
+    controller.show_setup()
     sys.exit(app.exec())
